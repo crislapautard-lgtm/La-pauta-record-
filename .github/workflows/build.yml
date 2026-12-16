@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/tiktok-live-settings
   workflow_dispatch:
 
 jobs:
@@ -25,6 +26,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install pyinstaller
+
+      - name: Comprobar sintaxis Python
+        shell: pwsh
+        run: |
+          python -m py_compile main.py tiktok_live.py
 
       - name: Verificar módulos
         shell: pwsh
