@@ -775,4 +775,249 @@ class LaPautaCapture:
 
         self.stop_button.config(state="disabled")
 
-        self.de
+        self.destroy_floating_stop()
+
+        self.set_status(
+            "DETENIENDO GRABACIÓN..."
+        )
+
+        self.stop_event.set()
+
+    # --------------------------------------------------
+    # FINALIZAR CAPTURA
+    # --------------------------------------------------
+
+    def capture_finished(self):
+
+        self.close_audio()
+        self.destroy_floating_stop()
+
+        if self.capture_error:
+
+            self.recording = False
+
+            self.start_button.config(state="normal")
+            self.stop_button.config(state="disabled")
+
+            messagebox.showerror(
+                "Error de grabación",
+                self.capture_error
+            )
+
+            self.set_status("Error de captura")
+            return
+
+        self.set_status(
+            "PREPARANDO VIDEO Y MEZCLANDO AUDIO..."
+        )
+
+        threading.Thread(
+            target=self.finalize_video,
+            daemon=True
+        ).start()
+
+    # --------------------------------------------------
+    # CREAR MP4 Y MEZCLAR AUDIO
+    # --------------------------------------------------
+
+    def finalize_video(self):
+
+        try:
+            ffmpeg = find_ffmpeg()
+
+            if not ffmpeg:
+                raise RuntimeError(
+                    "No se encontró FFmpeg."
+                )
+
+            if not os.path.isfile(self.video_path):
+                raise RuntimeError(
+                    "No se encontró el video temporal."
+                )
+
+            command = [
+                ffmpeg,
+                "-y",
+                "-i", self.video_path
+            ]
+
+            audio_inputs = []
+
+            for path in [
+                self.loopback_path,
+                self.input_path
+            ]:
+
+                if (
+                    path
+                    and os.path.isfile(path)
+                    and os.path.getsize(path) > 44
+                ):
+
+                    audio_inputs.append(path)
+
+            for path in audio_inputs:
+                command.extend(["-i", path])
+
+            if len(audio_inputs) == 2:
+
+                filter_complex = (
+                    "[1:a]aresample=22050,"
+                    "aformat=channel_layouts=mono[a1];"
+                    "[2:a]aresample=22050,"
+                    "aformat=channel_layouts=mono[a2];"
+                    "[a1][a2]amix=inputs=2:"
+                    "duration=longest:"
+                    "dropout_transition=2,"
+                    "alimiter=limit=0.95[aout]"
+                )
+
+                command.extend([
+                    "-filter_complex",
+                    filter_complex,
+                    "-map", "0:v:0",
+                    "-map", "[aout]"
+                ])
+
+            elif len(audio_inputs) == 1:
+
+                filter_complex = (
+                    "[1:a]aresample=22050,"
+                    "aformat=channel_layouts=mono[aout]"
+                )
+
+                command.extend([
+                    "-filter_complex",
+                    filter_complex,
+                    "-map", "0:v:0",
+                    "-map", "[aout]"
+                ])
+
+            else:
+                command.extend([
+                    "-map", "0:v:0",
+                    "-an"
+                ])
+
+            command.extend([
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "28",
+                "-pix_fmt", "yuv420p",
+                "-r", str(FPS),
+                "-c:a", "aac",
+                "-b:a", "96k",
+                "-shortest",
+                "-movflags", "+faststart",
+                self.output_path
+            ])
+
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                creationflags=getattr(
+                    subprocess,
+                    "CREATE_NO_WINDOW",
+                    0
+                )
+            )
+
+            if result.returncode != 0:
+                raise RuntimeError(
+                    result.stderr[-3000:]
+                    if result.stderr
+                    else "FFmpeg no pudo crear el MP4."
+                )
+
+            self.root.after(
+                0,
+                self.finish_success
+            )
+
+        except Exception as error:
+
+            self.root.after(
+                0,
+                lambda: self.finish_error(str(error))
+            )
+
+    # --------------------------------------------------
+    # RESULTADOS
+    # --------------------------------------------------
+
+    def finish_success(self):
+
+        self.recording = False
+
+        self.start_button.config(state="normal")
+
+        self.stop_button.config(
+            state="disabled",
+            bg="#303942"
+        )
+
+        messagebox.showinfo(
+            "LA PAUTA CAPTURE",
+            "¡Grabación guardada!\n\n" +
+            self.output_path
+        )
+
+        if self.temp_dir:
+            shutil.rmtree(
+                self.temp_dir,
+                ignore_errors=True
+            )
+
+        self.set_status(
+            "● LISTO PARA GRABAR"
+        )
+
+    def finish_error(self, error):
+
+        self.recording = False
+
+        self.start_button.config(state="normal")
+
+        self.stop_button.config(
+            state="disabled",
+            bg="#303942"
+        )
+
+        self.set_status(
+            "ERROR AL GUARDAR"
+        )
+
+        messagebox.showerror(
+            "Error al crear el MP4",
+            error
+        )
+
+    def set_status(self, message):
+
+        self.status.config(text=message)
+
+    def close_app(self):
+
+        if self.recording:
+
+            if not messagebox.askyesno(
+                "Salir",
+                "Hay una grabación activa. ¿Deseas detenerla?"
+            ):
+                return
+
+            self.stop_event.set()
+            self.root.destroy()
+
+        else:
+            self.root.destroy()
+
+
+if __name__ == "__main__":
+
+    root = tk.Tk()
+
+    app = LaPautaCapture(root)
+
+    root.mainloop()
