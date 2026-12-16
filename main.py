@@ -14,6 +14,7 @@ import mss
 import sounddevice as sd
 import soundfile as sf
 import soundcard as sc
+from tiktok_live import TikTokLiveWindow
 
 APP_NAME = "LA PAUTA CAPTURE STUDIO"
 
@@ -47,7 +48,7 @@ class LaPautaCapture:
     def __init__(self, root):
         self.root = root
         self.root.title(APP_NAME)
-        self.root.geometry("680x510")
+        self.root.geometry("700x570")
         self.root.resizable(False, False)
         self.root.configure(bg="#111418")
 
@@ -130,6 +131,18 @@ class LaPautaCapture:
 
         self.create_device_panel()
 
+        tk.Button(
+            self.root,
+            text="♪  CONFIGURAR TIKTOK LIVE",
+            font=("Arial", 9, "bold"),
+            bg="#20262d",
+            fg="#ffffff",
+            activebackground="#303942",
+            relief="flat",
+            cursor="hand2",
+            command=self.open_tiktok_live
+        ).pack(fill="x", padx=25, pady=(8, 2), ipady=7)
+
         info = tk.Frame(self.root, bg="#191e24")
         info.pack(fill="x", padx=25, pady=(15, 10))
 
@@ -206,6 +219,9 @@ class LaPautaCapture:
             fg="#606b75",
             bg="#111418"
         ).pack(side="bottom", pady=8)
+
+    def open_tiktok_live(self):
+        TikTokLiveWindow(self.root)
 
     def create_device_panel(self):
 
@@ -769,10 +785,83 @@ class LaPautaCapture:
             self.loopback_thread = None
 
     def stop_recording(self):
-
         if not self.recording:
             return
+        self.stop_button.config(state="disabled")
+        self.set_status("Finalizando captura y preparando el archivo...")
+        self.stop_event.set()
 
+    def capture_finished(self):
+        self.close_audio()
+        self.destroy_floating_stop()
+        self.recording = False
+        self.start_button.config(state="normal")
         self.stop_button.config(state="disabled")
 
-        self.de
+        if self.capture_error:
+            messagebox.showerror("Error de captura", self.capture_error)
+            self.set_status("La captura terminó con un error.")
+            return
+
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg or not self.video_path or not os.path.isfile(self.video_path):
+            messagebox.showerror("Grabación", "No se encontró FFmpeg o no se creó el vídeo.")
+            self.set_status("No se pudo completar la grabación.")
+            return
+
+        command = [ffmpeg, "-y", "-i", self.video_path]
+        audio_inputs = []
+        for path in (self.input_path, self.loopback_path):
+            if path and os.path.isfile(path) and os.path.getsize(path) > 44:
+                command += ["-i", path]
+                audio_inputs.append(len(audio_inputs) + 1)
+
+        if len(audio_inputs) == 2:
+            command += [
+                "-filter_complex",
+                "[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=2[aout]",
+                "-map", "0:v:0", "-map", "[aout]"
+            ]
+        elif len(audio_inputs) == 1:
+            command += ["-map", "0:v:0", "-map", f"{audio_inputs[0]}:a:0"]
+        else:
+            command += ["-map", "0:v:0", "-an"]
+
+        command += [
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "29",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", self.output_path
+        ]
+
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=900)
+            if result.returncode != 0:
+                detail = (result.stderr or "FFmpeg no pudo finalizar el archivo.")[-1800:]
+                raise RuntimeError(detail)
+            self.set_status("● GRABACIÓN GUARDADA CORRECTAMENTE")
+            messagebox.showinfo("La Pauta Recorder", "Tu grabación se guardó en:\n" + self.output_path)
+        except Exception as error:
+            self.set_status("No se pudo finalizar el MP4.")
+            messagebox.showerror("Error al guardar", str(error))
+        finally:
+            if self.temp_dir and os.path.isdir(self.temp_dir):
+                shutil.rmtree(self.temp_dir, ignore_errors=True)
+            self.temp_dir = None
+
+    def set_status(self, message):
+        if hasattr(self, "status"):
+            self.status.config(text=message)
+
+    def close_app(self):
+        if self.recording:
+            self.stop_event.set()
+            self.recording = False
+        self.close_audio()
+        self.destroy_floating_stop()
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = LaPautaCapture(root)
+    root.mainloop()
